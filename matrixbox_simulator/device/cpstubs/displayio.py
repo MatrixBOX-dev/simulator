@@ -220,19 +220,72 @@ class TileGrid(_DirtyPositionMixin):
         bitmap: Bitmap,
         *,
         pixel_shader: PixelShader,
+        width: int = 1,
+        height: int = 1,
+        tile_width: int | None = None,
+        tile_height: int | None = None,
+        default_tile: int = 0,
         x: int = 0,
         y: int = 0,
         **_kwargs: object,
     ) -> None:
-        # **_kwargs swallows width/height/tile_width/tile_height/default_tile:
-        # real tiling/sub-region params the compositor doesn't need, since
-        # every TileGrid here is used as a single untiled sprite, but the
-        # constructor still needs to accept them.
+        # **_kwargs swallows flip_x/flip_y/transpose_xy, which no matrixbox
+        # app uses yet.
         self.bitmap = bitmap
         self.pixel_shader = pixel_shader
+        self.width = width
+        self.height = height
+        # None means "the whole bitmap", resolved lazily so an app swapping
+        # in a differently sized bitmap on an untiled grid keeps drawing it
+        # whole, as before tiling was supported.
+        self._tile_width = tile_width
+        self._tile_height = tile_height
+        self._tiles = [default_tile] * (width * height)
         self._x = x
         self._y = y
         self._hidden = False
+
+    @property
+    def tile_width(self) -> int:
+        return self._tile_width or self.bitmap.width
+
+    @property
+    def tile_height(self) -> int:
+        return self._tile_height or self.bitmap.height
+
+    def _cell_index(self, index: int | tuple[int, int]) -> int:
+        # Matches CircuitPython: an int indexes cells row-major, a tuple is
+        # an (x, y) grid coordinate.
+        # https://docs.circuitpython.org/en/latest/shared-bindings/displayio/#displayio.TileGrid.__getitem__
+        if isinstance(index, tuple):
+            cell_x, cell_y = index
+            if not (0 <= cell_x < self.width and 0 <= cell_y < self.height):
+                raise IndexError("Tile index out of bounds")
+
+            return cell_y * self.width + cell_x
+
+        if not 0 <= index < len(self._tiles):
+            raise IndexError("Tile index out of bounds")
+
+        return index
+
+    def __getitem__(self, index: int | tuple[int, int]) -> int:
+        return self._tiles[self._cell_index(index)]
+
+    @bumps_if_changed
+    def __setitem__(self, index: int | tuple[int, int], tile: int) -> bool:
+        cell = self._cell_index(index)
+        tile_count = (self.bitmap.width // self.tile_width) * (
+            self.bitmap.height // self.tile_height
+        )
+        if not 0 <= tile < tile_count:
+            raise ValueError("Tile value out of bounds")
+
+        if self._tiles[cell] == tile:
+            return False
+
+        self._tiles[cell] = tile
+        return True
 
 
 class Group(_DirtyPositionMixin):
