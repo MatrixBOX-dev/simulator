@@ -220,6 +220,35 @@ def _blit(
     offset_x: int,
     offset_y: int,
 ) -> None:
+    tile_width = tile.tile_width
+    tile_height = tile.tile_height
+    tiles_per_row = tile.bitmap.width // tile_width
+
+    for cell_y in range(tile.height):
+        for cell_x in range(tile.width):
+            tile_index = tile[cell_x, cell_y]
+            _blit_region(
+                tile,
+                canvas,
+                width,
+                height,
+                offset_x + cell_x * tile_width,
+                offset_y + cell_y * tile_height,
+                (tile_index % tiles_per_row) * tile_width,
+                (tile_index // tiles_per_row) * tile_height,
+            )
+
+
+def _blit_region(
+    tile: displayio.TileGrid,
+    canvas: bytearray,
+    width: int,
+    height: int,
+    offset_x: int,
+    offset_y: int,
+    source_x: int,
+    source_y: int,
+) -> None:
     bitmap = tile.bitmap
     shader = tile.pixel_shader
 
@@ -230,9 +259,9 @@ def _blit(
     # every refresh() call, which apps often pace their own animation
     # timing against.
     sy_start = max(0, -offset_y)
-    sy_end = min(bitmap.height, height - offset_y)
+    sy_end = min(tile.tile_height, height - offset_y)
     sx_start = max(0, -offset_x)
-    sx_end = min(bitmap.width, width - offset_x)
+    sx_end = min(tile.tile_width, width - offset_x)
 
     for sy in range(sy_start, sy_end):
         dy = offset_y + sy
@@ -241,7 +270,7 @@ def _blit(
         for sx in range(sx_start, sx_end):
             dx = offset_x + sx
 
-            resolved = shader.resolve(bitmap[sx, sy])
+            resolved = shader.resolve(bitmap[source_x + sx, source_y + sy])
             if resolved is None:
                 continue  # transparent: leave whatever's already there
 
