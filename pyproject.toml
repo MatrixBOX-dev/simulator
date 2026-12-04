@@ -27,6 +27,10 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["matrixbox_simulator"]
 
+[tool.hatch.build.targets.sdist]
+# Hatch only honours the project's .gitignore, not a global one
+exclude = [".claude"]
+
 [dependency-groups]
 dev = [
   "playwright>=1.40",
