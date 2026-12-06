@@ -1,6 +1,6 @@
 [project]
 name = "matrixbox-simulator"
-version = "0.3.0"
+version = "0.3.1"
 description = "A desktop simulator and terminal visualizer for matrixbox apps"
 readme = "README.md"
 license = "MIT"
