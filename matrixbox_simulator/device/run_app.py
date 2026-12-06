@@ -245,8 +245,15 @@ class _LenientBytesLoader(importlib.machinery.SourceFileLoader):
     # Narrower than the real signature (which also accepts a readable
     # buffer or a pre-parsed ast module/expression) on purpose: this hook
     # only ever sees actual file contents, decoded, never a pre-parsed AST.
+    # `fullname` is passed positionally by get_code() since Python 3.15;
+    # it is optional so older interpreters, which omit it, still work.
     def source_to_code(  # ty: ignore[invalid-method-override]
-        self, data: bytes | bytearray | str, path: str, *, _optimize: int = -1
+        self,
+        data: bytes | bytearray | str,
+        path: str,
+        fullname: str | None = None,
+        *,
+        _optimize: int = -1,
     ) -> types.CodeType:
         source = data.decode("utf-8") if isinstance(data, (bytes, bytearray)) else data
 
