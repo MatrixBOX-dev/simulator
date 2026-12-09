@@ -265,13 +265,13 @@ the panel size, same as `matrixbox app`.
 matrixbox screenshot /path/to/matrixbox/apps/clock --style device -o clock.png
 ```
 
-`panel` and `device` render through the real web page in a headless
-browser, so they need [Playwright][playwright]
-(`pip install 'matrixbox-simulator[screenshot]'`). An installed Chrome is
-used if there is one, otherwise run `playwright install chromium` once.
-For these, `--scale` is the size of one LED in pixels, and
-`--theme {dark,light}` picks the backdrop and cable color behind the
-device (default dark).
+For `panel` and `device`, `--scale` is the size of one LED in pixels.
+`panel` is drawn with Pillow alone, no browser needed. `device` renders
+through the real web page in a headless browser, so it needs
+[Playwright][playwright] (`pip install 'matrixbox-simulator[screenshot]'`).
+An installed Chrome is used if there is one, otherwise run
+`playwright install chromium` once. `--theme {dark,light}` picks the
+backdrop and cable color behind the device (default dark).
 
 ## Sandbox
 
