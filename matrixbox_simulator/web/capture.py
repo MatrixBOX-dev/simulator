@@ -2,7 +2,7 @@
 browser and saves it as a PNG, so screenshots look exactly like the live
 view. Needs Playwright (`pip install 'matrixbox-simulator[screenshot]'`).
 
-Run as its own process by `matrixbox screenshot --style panel|device`,
+Run as its own process by `matrixbox screenshot --style device`,
 with the frame's raw RGB bytes on stdin: the screenshot process itself
 has file access patched into the app's sandbox, which a browser driver
 can't run under.
@@ -20,7 +20,7 @@ try:
     from playwright.sync_api import Error as PlaywrightError
     from playwright.sync_api import sync_playwright
 except ImportError:
-    # Optional: only the panel and device screenshot styles need it.
+    # Optional: only screenshots rendered through the browser need it.
     PlaywrightError = Exception  # ty: ignore[invalid-assignment]
     sync_playwright = None
 
@@ -64,7 +64,7 @@ class WebCapture:
     def _screenshot(self, base_url: str, output: Path) -> None:
         if sync_playwright is None:
             raise SystemExit(
-                "--style panel/device needs Playwright: "
+                f"--style {self.style} needs Playwright: "
                 "pip install 'matrixbox-simulator[screenshot]'"
             )
 
@@ -78,7 +78,7 @@ class WebCapture:
                     browser = playwright.chromium.launch()
                 except PlaywrightError as err:
                     raise SystemExit(
-                        "no browser for --style panel/device: install Chrome, "
+                        f"no browser for --style {self.style}: install Chrome, "
                         "or run `playwright install chromium`"
                     ) from err
 

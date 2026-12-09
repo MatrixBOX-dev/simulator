@@ -26,6 +26,7 @@ from PIL import Image
 
 from matrixbox_simulator.device import frame_bridge, run_app
 from matrixbox_simulator.sizes import ROTATION_OVERRIDES, SIZE_PRESETS
+from matrixbox_simulator.web.panel_image import PanelImage
 
 SCREENSHOT_STYLES = ("pixels", "panel", "device")
 SCREENSHOT_THEMES = ("dark", "light")
@@ -97,7 +98,7 @@ def build_parser(
         default="pixels",
         help="pixels: the raw frame, scaled up (default). panel: glowing "
         "LEDs in a dark housing, like the web renderer. device: the web "
-        "renderer's 3D device mockup. panel and device need Playwright",
+        "renderer's 3D device mockup, needs Playwright",
     )
     parser.add_argument(
         "--theme",
@@ -231,6 +232,16 @@ def _write_screenshot(
     if scale > 1:
         image = image.resize((width * scale, height * scale), Image.Resampling.NEAREST)
 
+    _write_png(path, image)
+
+
+def _write_panel_screenshot(
+    path: Path, width: int, height: int, rgb: bytes, *, scale: int
+) -> None:
+    _write_png(path, PanelImage(width, height, scale).render(rgb))
+
+
+def _write_png(path: Path, image: Image.Image) -> None:
     # Image.save() reaches for builtins.open directly, which
     # _install_path_sandbox has redirected into the app's own sandboxed
     # filesystem — but this output path is a real one on the host, not
@@ -418,6 +429,8 @@ def run(args: argparse.Namespace) -> None:
 
     if args.style == "pixels":
         _write_screenshot(output, width, height, rgb, scale=args.scale)
+    elif args.style == "panel":
+        _write_panel_screenshot(output, width, height, rgb, scale=args.scale)
     else:
         _write_web_screenshot(
             output,
