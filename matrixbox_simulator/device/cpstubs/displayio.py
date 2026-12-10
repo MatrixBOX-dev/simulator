@@ -289,15 +289,19 @@ class TileGrid(_DirtyPositionMixin):
 
 
 class Group(_DirtyPositionMixin):
+    scale = _dirty_attr("scale")
+
     def __init__(
         self, *, scale: int = 1, x: int = 0, y: int = 0, **_kwargs: object
     ) -> None:
-        # scale is accepted but not honored: nothing here renders upscaled.
-        # x/y and hidden are honored by the compositor, at every nesting
-        # level, not just the root.
+        # x/y, hidden and scale are honored by the compositor, at every
+        # nesting level, not just the root.
+        if scale < 1:
+            raise ValueError("scale must be >= 1")
+
         self.layers: list["Group | TileGrid"] = []
         self._hidden = False
-        self.scale = scale
+        self._scale = scale
         self._x = x
         self._y = y
 
