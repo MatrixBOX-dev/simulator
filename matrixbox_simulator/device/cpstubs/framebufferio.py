@@ -192,23 +192,34 @@ def _rotate_canvas(
 
 
 def _composite(
-    node: Node, canvas: bytearray, width: int, height: int, offset_x: int, offset_y: int
+    node: Node,
+    canvas: bytearray,
+    width: int,
+    height: int,
+    offset_x: int,
+    offset_y: int,
+    scale: int = 1,
 ) -> None:
     if getattr(node, "hidden", False):
         return
 
     if isinstance(node, displayio.TileGrid):
-        _blit(node, canvas, width, height, offset_x, offset_y)
+        _blit(node, canvas, width, height, offset_x, offset_y, scale)
         return
 
+    # Like CircuitPython, a group's scale multiplies everything inside it,
+    # including its children's own x/y, and nested scales compound.
+    # https://docs.circuitpython.org/en/latest/shared-bindings/displayio/#displayio.Group.scale
+    inner_scale = scale * getattr(node, "scale", 1)
     for layer in getattr(node, "layers", []):
         _composite(
             layer,
             canvas,
             width,
             height,
-            offset_x + getattr(layer, "x", 0),
-            offset_y + getattr(layer, "y", 0),
+            offset_x + getattr(layer, "x", 0) * inner_scale,
+            offset_y + getattr(layer, "y", 0) * inner_scale,
+            inner_scale,
         )
 
 
@@ -219,6 +230,7 @@ def _blit(
     height: int,
     offset_x: int,
     offset_y: int,
+    scale: int = 1,
 ) -> None:
     tile_width = tile.tile_width
     tile_height = tile.tile_height
@@ -232,10 +244,11 @@ def _blit(
                 canvas,
                 width,
                 height,
-                offset_x + cell_x * tile_width,
-                offset_y + cell_y * tile_height,
+                offset_x + cell_x * tile_width * scale,
+                offset_y + cell_y * tile_height * scale,
                 (tile_index % tiles_per_row) * tile_width,
                 (tile_index // tiles_per_row) * tile_height,
+                scale,
             )
 
 
@@ -248,7 +261,14 @@ def _blit_region(
     offset_y: int,
     source_x: int,
     source_y: int,
+    scale: int = 1,
 ) -> None:
+    if scale > 1:
+        _blit_region_scaled(
+            tile, canvas, width, height, offset_x, offset_y, source_x, source_y, scale
+        )
+        return
+
     bitmap = tile.bitmap
     shader = tile.pixel_shader
 
@@ -276,3 +296,44 @@ def _blit_region(
 
             i = (row + dx) * 3
             canvas[i], canvas[i + 1], canvas[i + 2] = resolved
+
+
+def _blit_region_scaled(
+    tile: displayio.TileGrid,
+    canvas: bytearray,
+    width: int,
+    height: int,
+    offset_x: int,
+    offset_y: int,
+    source_x: int,
+    source_y: int,
+    scale: int,
+) -> None:
+    bitmap = tile.bitmap
+    shader = tile.pixel_shader
+
+    # Same up-front clipping as the unscaled path, in source pixels: a
+    # source pixel counts if any of its scale x scale block lands on canvas.
+    sy_start = max(0, -offset_y // scale)
+    sy_end = min(tile.tile_height, -(-(height - offset_y) // scale))
+    sx_start = max(0, -offset_x // scale)
+    sx_end = min(tile.tile_width, -(-(width - offset_x) // scale))
+
+    for sy in range(sy_start, sy_end):
+        block_y = offset_y + sy * scale
+        dy_start = max(0, block_y)
+        dy_end = min(height, block_y + scale)
+
+        for sx in range(sx_start, sx_end):
+            resolved = shader.resolve(bitmap[source_x + sx, source_y + sy])
+            if resolved is None:
+                continue  # transparent: leave whatever's already there
+
+            block_x = offset_x + sx * scale
+            dx_start = max(0, block_x)
+            dx_end = min(width, block_x + scale)
+            run = bytes(resolved) * (dx_end - dx_start)
+
+            for dy in range(dy_start, dy_end):
+                i = (dy * width + dx_start) * 3
+                canvas[i : i + len(run)] = run
