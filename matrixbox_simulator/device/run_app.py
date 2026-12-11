@@ -403,9 +403,14 @@ def _kernel_keeps_apps_folder(framework_root: Path) -> bool:
 def _unflatten_apps(framework_root: Path, dst: Path) -> None:
     # A sandbox staged by an older kernel has its apps flattened to the
     # top folder, with whatever settings they saved there. Move each one
-    # back under apps/ before syncing, as the new kernel does on a real
-    # board, so those settings carry over instead of the copy under apps/
-    # starting fresh beside a stale flattened one.
+    # back under apps/ before syncing, so those settings carry over.
+    #
+    # This has to happen here, not be left to the kernel: 1.020 treats an
+    # app folder in the top folder as a newer copy put there by hand and
+    # moves its files over the one in apps/, which would put this stale
+    # flattened code over the fresh code the sync is about to stage. So
+    # when apps/<name> exists too, only what it lacks (saved settings) is
+    # taken from the flattened copy, and the rest of that copy is dropped.
     apps_src = framework_root / "apps"
     if not apps_src.is_dir():
         return
@@ -413,9 +418,21 @@ def _unflatten_apps(framework_root: Path, dst: Path) -> None:
     for app_src in apps_src.iterdir():
         flattened = dst / app_src.name
         target = dst / "apps" / app_src.name
-        if app_src.is_dir() and flattened.is_dir() and not target.exists():
+        if not (app_src.is_dir() and flattened.is_dir()):
+            continue
+
+        if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             flattened.rename(target)
+            continue
+
+        for path in sorted(flattened.rglob("*")):
+            kept = target / path.relative_to(flattened)
+            if path.is_file() and not kept.exists():
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                path.rename(kept)
+
+        shutil.rmtree(flattened)
 
 
 def _stage_checkout(framework_root: Path, *, reset: bool = False) -> Path:
