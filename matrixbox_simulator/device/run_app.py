@@ -330,6 +330,14 @@ def _is_os_root(path: Path) -> bool:
 _SOURCE_FILE_SUFFIXES = {".py", ".mpy", ".html"}
 
 
+def _is_version_file(path: Path) -> bool:
+    # "v1.020", "v0.4": the marker a release renames. The old one has to
+    # go like a renamed code file, or the staged system (and each app)
+    # shows two versions and reports whichever it lists first.
+    name = path.name
+    return len(name) > 1 and name[0] == "v" and name[1].isdigit()
+
+
 def _sync_tree(src: Path, dst: Path) -> None:
     # dirs_exist_ok merges instead of wiping: files present in src are
     # refreshed (so source edits still show up), but anything that only
@@ -371,7 +379,9 @@ def _sync_tree(src: Path, dst: Path) -> None:
                 already_synced.add(flattened_dst)
 
     for path in dst.rglob("*"):
-        if path.is_dir() or path.suffix not in _SOURCE_FILE_SUFFIXES:
+        if path.is_dir() or not (
+            path.suffix in _SOURCE_FILE_SUFFIXES or _is_version_file(path)
+        ):
             continue
 
         if any(parent in already_synced for parent in path.parents):
