@@ -330,6 +330,14 @@ def _is_os_root(path: Path) -> bool:
 _SOURCE_FILE_SUFFIXES = {".py", ".mpy", ".html"}
 
 
+def _is_version_file(path: Path) -> bool:
+    # "v1.020", "v0.4": the marker a release renames. The old one has to
+    # go like a renamed code file, or the staged system (and each app)
+    # shows two versions and reports whichever it lists first.
+    name = path.name
+    return len(name) > 1 and name[0] == "v" and name[1].isdigit()
+
+
 def _sync_tree(src: Path, dst: Path) -> None:
     # dirs_exist_ok merges instead of wiping: files present in src are
     # refreshed (so source edits still show up), but anything that only
@@ -351,8 +359,10 @@ def _sync_tree(src: Path, dst: Path) -> None:
         dirs_exist_ok=True,
     )
 
-    # The kernel flattens apps/<name> to a top-level sibling on every
-    # boot, but src's own apps/ layout never changes to match. From
+    # Kernels before system 1.020 flatten apps/<name> to a top-level
+    # sibling on every boot, but src's own apps/ layout never changes to
+    # match (1.020 and later keep them in apps/, see
+    # _unflatten_apps). From
     # the second boot on, dst has a flattened copy the copytree above
     # can't see at all, and the generic prune pass below would otherwise
     # find no source counterpart for its files and delete the whole thing
@@ -369,7 +379,9 @@ def _sync_tree(src: Path, dst: Path) -> None:
                 already_synced.add(flattened_dst)
 
     for path in dst.rglob("*"):
-        if path.is_dir() or path.suffix not in _SOURCE_FILE_SUFFIXES:
+        if path.is_dir() or not (
+            path.suffix in _SOURCE_FILE_SUFFIXES or _is_version_file(path)
+        ):
             continue
 
         if any(parent in already_synced for parent in path.parents):
@@ -379,6 +391,50 @@ def _sync_tree(src: Path, dst: Path) -> None:
             path.unlink()
 
 
+def _kernel_keeps_apps_folder(framework_root: Path) -> bool:
+    # System 1.020 and later keep apps in /apps (and move apps found in
+    # the top folder there on boot); earlier kernels flatten them.
+    try:
+        return "APPS_DIR" in (framework_root / "lib" / "load_settings.py").read_text()
+    except OSError:
+        return False
+
+
+def _unflatten_apps(framework_root: Path, dst: Path) -> None:
+    # A sandbox staged by an older kernel has its apps flattened to the
+    # top folder, with whatever settings they saved there. Move each one
+    # back under apps/ before syncing, so those settings carry over.
+    #
+    # This has to happen here, not be left to the kernel: 1.020 treats an
+    # app folder in the top folder as a newer copy put there by hand and
+    # moves its files over the one in apps/, which would put this stale
+    # flattened code over the fresh code the sync is about to stage. So
+    # when apps/<name> exists too, only what it lacks (saved settings) is
+    # taken from the flattened copy, and the rest of that copy is dropped.
+    apps_src = framework_root / "apps"
+    if not apps_src.is_dir():
+        return
+
+    for app_src in apps_src.iterdir():
+        flattened = dst / app_src.name
+        target = dst / "apps" / app_src.name
+        if not (app_src.is_dir() and flattened.is_dir()):
+            continue
+
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            flattened.rename(target)
+            continue
+
+        for path in sorted(flattened.rglob("*")):
+            kept = target / path.relative_to(flattened)
+            if path.is_file() and not kept.exists():
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                path.rename(kept)
+
+        shutil.rmtree(flattened)
+
+
 def _stage_checkout(framework_root: Path, *, reset: bool = False) -> Path:
     # The whole checkout, not just one app: booting expects apps reachable
     # relative to itself, flattened as siblings once the kernel picks one
@@ -386,6 +442,9 @@ def _stage_checkout(framework_root: Path, *, reset: bool = False) -> Path:
     dst = SANDBOX_ROOT / "system" / framework_root.name
     if reset and dst.exists():
         shutil.rmtree(dst)
+
+    if dst.exists() and _kernel_keeps_apps_folder(framework_root):
+        _unflatten_apps(framework_root, dst)
 
     _sync_tree(framework_root, dst)
 
@@ -729,6 +788,10 @@ def _run_kernel(
     sys.path.insert(0, str(staged_root))
     sys.path.insert(0, str(staged_root / "lib"))
     sys.path.insert(0, str(STUB_DIR))
+    # Shared fonts (system 1.020+): the kernel appends "/fonts" to
+    # sys.path, which on this machine is not the sandbox; the staged copy
+    # goes after lib/ the same way.
+    sys.path.append(str(staged_root / "fonts"))
     _install_local_repositories(framework_root, staged_root, args)
 
     def cycle_size() -> NoReturn:
