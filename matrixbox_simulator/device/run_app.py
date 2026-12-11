@@ -351,8 +351,10 @@ def _sync_tree(src: Path, dst: Path) -> None:
         dirs_exist_ok=True,
     )
 
-    # The kernel flattens apps/<name> to a top-level sibling on every
-    # boot, but src's own apps/ layout never changes to match. From
+    # Kernels before system 1.020 flatten apps/<name> to a top-level
+    # sibling on every boot, but src's own apps/ layout never changes to
+    # match (1.020 and later keep them in apps/, see
+    # _unflatten_apps). From
     # the second boot on, dst has a flattened copy the copytree above
     # can't see at all, and the generic prune pass below would otherwise
     # find no source counterpart for its files and delete the whole thing
@@ -379,6 +381,33 @@ def _sync_tree(src: Path, dst: Path) -> None:
             path.unlink()
 
 
+def _kernel_keeps_apps_folder(framework_root: Path) -> bool:
+    # System 1.020 and later keep apps in /apps (and move apps found in
+    # the top folder there on boot); earlier kernels flatten them.
+    try:
+        return "APPS_DIR" in (framework_root / "lib" / "load_settings.py").read_text()
+    except OSError:
+        return False
+
+
+def _unflatten_apps(framework_root: Path, dst: Path) -> None:
+    # A sandbox staged by an older kernel has its apps flattened to the
+    # top folder, with whatever settings they saved there. Move each one
+    # back under apps/ before syncing, as the new kernel does on a real
+    # board, so those settings carry over instead of the copy under apps/
+    # starting fresh beside a stale flattened one.
+    apps_src = framework_root / "apps"
+    if not apps_src.is_dir():
+        return
+
+    for app_src in apps_src.iterdir():
+        flattened = dst / app_src.name
+        target = dst / "apps" / app_src.name
+        if app_src.is_dir() and flattened.is_dir() and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            flattened.rename(target)
+
+
 def _stage_checkout(framework_root: Path, *, reset: bool = False) -> Path:
     # The whole checkout, not just one app: booting expects apps reachable
     # relative to itself, flattened as siblings once the kernel picks one
@@ -386,6 +415,9 @@ def _stage_checkout(framework_root: Path, *, reset: bool = False) -> Path:
     dst = SANDBOX_ROOT / "system" / framework_root.name
     if reset and dst.exists():
         shutil.rmtree(dst)
+
+    if dst.exists() and _kernel_keeps_apps_folder(framework_root):
+        _unflatten_apps(framework_root, dst)
 
     _sync_tree(framework_root, dst)
 
@@ -729,6 +761,10 @@ def _run_kernel(
     sys.path.insert(0, str(staged_root))
     sys.path.insert(0, str(staged_root / "lib"))
     sys.path.insert(0, str(STUB_DIR))
+    # Shared fonts (system 1.020+): the kernel appends "/fonts" to
+    # sys.path, which on this machine is not the sandbox; the staged copy
+    # goes after lib/ the same way.
+    sys.path.append(str(staged_root / "fonts"))
     _install_local_repositories(framework_root, staged_root, args)
 
     def cycle_size() -> NoReturn:
