@@ -25,23 +25,26 @@ uv tool install matrixbox-simulator
 ## Requirements
 
 - Python 3.11+
-- A local checkout of [matrixbox][matrixbox-source], pointed at explicitly
-  (see below).
+- A local checkout of [matrixbox][matrixbox-source], the system, pointed
+  at explicitly (see below).
+- Optionally, checkouts of [matrixbox-apps] and [matrixbox-fonts], where
+  the apps and shared fonts live since system 1.021.
 
 ## Quick start
 
-Terminal 1, point it at your [matrixbox][matrixbox-source] checkout —
-either its root, to boot the whole system and pick an app from its home
-menu:
+Terminal 1, point it at your [matrixbox][matrixbox-source] checkout to
+boot the whole system and pick an app from its home menu:
 
 ```sh
 matrixbox app /path/to/matrixbox
 ```
 
-or one specific app directly, to autostart straight into it:
+Add `--app` to start straight into one app, and `--apps`/`--fonts` to
+have your [matrixbox-apps] and [matrixbox-fonts] checkouts installed on
+every boot (see "Apps and fonts" below):
 
 ```sh
-matrixbox app /path/to/matrixbox/apps/clock
+matrixbox app /path/to/matrixbox --app departures --apps /path/to/matrixbox-apps --fonts /path/to/matrixbox-fonts
 ```
 
 Terminal 2, watch it:
@@ -196,6 +199,45 @@ page's own Connect button fails outright rather than faking success,
 same as there being no real network for it to join), or toggle it live
 with `n`.
 
+## Apps and fonts
+
+Every command that boots the system takes the same arguments:
+
+```sh
+matrixbox app        SYSTEM [--app NAME|PATH] [--apps PATH] [--fonts PATH]
+matrixbox screenshot SYSTEM [--app NAME|PATH] [--apps PATH] [--fonts PATH]
+```
+
+- `SYSTEM` is the [matrixbox][matrixbox-source] checkout, the folder
+  with `main.py`.
+- `--app` starts straight into one app. A path is used as given; a name
+  is looked up in `--apps`, then in the system's own `apps/` (systems
+  from before the apps moved out). Without it you get the home menu.
+- `--apps` points at a [matrixbox-apps] checkout and `--fonts` at a
+  [matrixbox-fonts] checkout. On every boot (including `r` and size
+  changes) every app in it is copied into the sandbox's `/apps`, and every
+  font into `/fonts`, where the installer would put them. So they're
+  installed from the first frame, an edit shows up with `r`, and settings
+  an app saved are kept.
+
+To skip typing the last two, set them once in your shell profile; an
+option on the command line still wins:
+
+```sh
+export MATRIXBOX_APPS=/path/to/matrixbox-apps
+export MATRIXBOX_FONTS=/path/to/matrixbox-fonts
+
+matrixbox app /path/to/matrixbox --app departures
+```
+
+An `--app` path is copied in too, over a linked app of the same name, so
+an app that isn't in [matrixbox-apps] (a scratch copy, a third-party app)
+runs the same way. Apps and fonts installed from the Apps page are kept
+between restarts as well, like on a real board after a system update.
+
+Linking only installs: the Apps page still lists and downloads apps and
+fonts from GitHub, like a real board. See below for serving it locally.
+
 ## Testing the Apps page without pushing
 
 The Apps page (store, System update, third-party apps) reads its file
@@ -223,25 +265,44 @@ matrixbox app /path/to/matrixbox --repo-map user/app=/path/to/app
 The ref in a request is ignored: whatever branch the device asks for, it
 gets the working tree.
 
+Since the move, apps and fonts are their own repos, so by default the
+Apps page installs them from real GitHub. Map them to install your local
+copies instead:
+
+```sh
+matrixbox app /path/to/matrixbox --repo-map MatrixBOX-dev/matrixbox-apps=/path/to/matrixbox-apps
+```
+
+That only covers what the board downloads, though. The list of apps on
+the page, and the release notes it shows, are fetched by your browser
+straight from GitHub, which this can't intercept: an app only in your
+checkout isn't listed, and a file only on GitHub fails to install. To
+just run your local apps, `--apps` is the simpler way.
+
 ## Screenshots
 
 For CI, PR previews, or anywhere else a terminal isn't available:
 
 ```sh
-matrixbox screenshot /path/to/matrixbox/apps/clock -o clock.png
+matrixbox screenshot /path/to/matrixbox --app departures --apps /path/to/matrixbox-apps -o departures.png
 ```
 
-Boots one app headlessly, waits for it to draw, writes the result to a
-PNG, and exits. `--settings <path>` seeds it with a settings file before
-boot: a bare filename resolves inside the app's own directory (e.g.
-`--settings ci.json` for `apps/clock/ci.json`), anything else is used as
-given; omit it to boot with plain defaults. It's staged under its own
-filename unless `--rename-settings <name>` says otherwise — handy for
+Boots the system headlessly, straight into the app (or on the home menu
+without `--app`, saved as `<system folder name>.png` by default), waits
+for it to draw, writes the result to a PNG, and exits. It takes the
+same `SYSTEM`, `--app`, `--apps` and `--fonts` as `matrixbox app`, the
+environment variables included.
+
+`--settings <path>` seeds the app with a settings file before boot: a
+bare filename resolves inside the app's own directory (e.g. `--settings
+ci.json` for `departures/ci.json`), anything else is used as given; omit
+it to boot with plain defaults. It needs `--app`. It's staged under its
+own filename unless `--rename-settings <name>` says otherwise — handy for
 screenshotting the same app under a few different configurations:
 
 ```sh
-matrixbox screenshot /path/to/matrixbox/apps/departures --settings settings-one.txt --rename-settings settings.txt -o one.png
-matrixbox screenshot /path/to/matrixbox/apps/departures --settings settings-two.txt --rename-settings settings.txt -o two.png
+matrixbox screenshot /path/to/matrixbox --app departures --settings settings-one.txt --rename-settings settings.txt -o one.png
+matrixbox screenshot /path/to/matrixbox --app departures --settings settings-two.txt --rename-settings settings.txt -o two.png
 ```
 
 Always starts from a clean, reset state, regardless of anything an
@@ -262,7 +323,7 @@ the panel size, same as `matrixbox app`.
 - `device`: the browser renderer's device mockup, cropped to the device.
 
 ```sh
-matrixbox screenshot /path/to/matrixbox/apps/clock --style device -o clock.png
+matrixbox screenshot /path/to/matrixbox --app departures --style device -o departures.png
 ```
 
 For `panel` and `device`, `--scale` is the size of one LED in pixels.
@@ -276,8 +337,8 @@ backdrop and cable color behind the device (default dark).
 ## Sandbox
 
 Every `matrixbox app`/`screenshot` run stages a fresh copy of the
-checkout (or one app) into a per-user cache directory, never inside this
-package's own install — a global install's site-packages often isn't
+system checkout (and any linked apps and fonts) into a per-user cache
+directory, never inside this package's own install — a global install's site-packages often isn't
 writable at all, and installed code should stay read-only regardless.
 That's also where saved settings (brightness, Wi-Fi, whatever an app
 writes to `settings.txt`) persist between runs.
@@ -321,6 +382,8 @@ https://github.com/user-attachments/assets/d0655003-ce85-4c79-b668-5602e9f14155
 
 [matrixbox]: https://www.matrixbox.app
 [matrixbox-source]: https://github.com/MatrixBOX-dev/matrixbox
+[matrixbox-apps]: https://github.com/MatrixBOX-dev/matrixbox-apps
+[matrixbox-fonts]: https://github.com/MatrixBOX-dev/matrixbox-fonts
 [circuitpython]: https://circuitpython.org/
 [uv]: https://docs.astral.sh/uv/
 [playwright]: https://playwright.dev/python/

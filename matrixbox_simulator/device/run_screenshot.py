@@ -1,9 +1,10 @@
-"""Boots a single matrixbox app headlessly and saves one rendered frame to
-a PNG, for CI smoke tests and PR previews rather than interactive use.
+"""Boots a matrixbox system headlessly, straight into one app or on its
+home menu, and saves one rendered frame to a PNG, for CI smoke tests and
+PR previews rather than interactive use.
 
 Usage:
 
-    matrixbox screenshot clock --settings ci.json -o clock.png
+    matrixbox screenshot ~/git/matrixbox --app departures -o departures.png
 
 Reuses `run_app`'s own staging (path sandboxing, settings seeding) —
 screenshot mode differs only in what happens after staging: no terminal,
@@ -38,13 +39,7 @@ def build_parser(
     if parser is None:
         parser = argparse.ArgumentParser(description=__doc__)
 
-    parser.add_argument(
-        "app",
-        help=(
-            "app to screenshot: a directory name under matrixbox/apps (e.g. "
-            "clock), or an absolute/relative path to any app directory"
-        ),
-    )
+    run_app.add_target_arguments(parser, verb="screenshot")
     parser.add_argument(
         "--settings",
         default=None,
@@ -169,13 +164,13 @@ def _warn_if_settings_filename_looks_unused(
 
 
 def _stage_for_screenshot(
-    app_dir: Path,
+    app_dir: Path | None,
     framework_root: Path,
     settings_src: Path | None,
     staged_name: str | None,
     args: argparse.Namespace,
 ) -> tuple[str, Path]:
-    """Stages `app_dir` fresh, via `run_app`'s own whole-checkout staging.
+    """Stages the system fresh, via `run_app`'s own whole-checkout staging.
     If given, `settings_src` is copied verbatim into the app's own staged
     directory under `staged_name` (its own filename, unless
     --rename-settings overrides it) — apps keep their own settings file
@@ -187,12 +182,17 @@ def _stage_for_screenshot(
     ready for `run_app._exec_as_main`. Mirrors run_app's own
     _run_kernel, minus everything that's interactive-only or
     web-UI-only."""
-    staged_root = run_app._stage_checkout(framework_root, reset=True)
+    staged_root = run_app._stage_checkout(
+        framework_root,
+        reset=True,
+        linked_apps=run_app.linked_apps_for(args.apps, framework_root, app_dir),
+        linked_fonts=args.fonts,
+    )
     run_app._install_path_sandbox(staged_root)
     run_app._install_chdir_path_tracking()
     run_app._install_lenient_bytes_import_hook(staged_root)
 
-    if settings_src is not None:
+    if settings_src is not None and app_dir is not None:
         # Seeded into the app's own *unflattened* apps/<name> copy, not
         # wherever it ends up at runtime: the kernel only flattens apps/
         # to a top-level sibling when it actually boots one (main.py's
@@ -209,7 +209,7 @@ def _stage_for_screenshot(
         staged_root,
         args.width,
         args.height,
-        app_name=app_dir.name,
+        app_name=app_dir.name if app_dir is not None else None,
         overwrite=args.geometry_explicit,
         rotation=args.rotation_override,
     )
@@ -218,6 +218,7 @@ def _stage_for_screenshot(
     sys.path.insert(0, str(staged_root))
     sys.path.insert(0, str(staged_root / "lib"))
     sys.path.insert(0, str(run_app.STUB_DIR))
+    sys.path.append(str(staged_root / "fonts"))
 
     entry_path = staged_root / "main.py"
     os.chdir(staged_root)  # goes through tracked_chdir, seeds sys.path[0]
@@ -321,17 +322,19 @@ def run(args: argparse.Namespace) -> None:
     # reasoning as the frame server's port 0 below.
     os.environ["MATRIXBOX_SIMULATOR_HTTP_PORT"] = "0"
 
-    app_dir = run_app._resolve_app_dir(args.app)
-    framework_root = run_app._framework_root_for(app_dir)
-    if not framework_root.exists():
-        raise SystemExit(f"expected a matrixbox-style checkout at {framework_root}")
+    framework_root, app_dir = run_app.resolve_target(args)
+    # Without an app it's the home menu, named after the system checkout.
+    subject = app_dir.name if app_dir is not None else framework_root.name
+
+    if args.settings is not None and app_dir is None:
+        raise SystemExit("--settings seeds an app's own settings, so it needs --app")
 
     if args.rename_settings is not None and args.settings is None:
         raise SystemExit("--rename-settings only makes sense together with --settings")
 
     settings_src = None
     staged_name = None
-    if args.settings is not None:
+    if args.settings is not None and app_dir is not None:
         settings_src = _resolve_settings_src(args.settings, app_dir)
         staged_name = args.rename_settings or settings_src.name
 
@@ -352,7 +355,7 @@ def run(args: argparse.Namespace) -> None:
     # os.chdir()s into the sandbox — a relative --output would otherwise
     # land inside it instead of where the caller actually meant.
     output = (
-        Path(args.output) if args.output is not None else Path(f"{app_dir.name}.png")
+        Path(args.output) if args.output is not None else Path(f"{subject}.png")
     ).resolve()
 
     run_app._patch_stdlib()
@@ -412,7 +415,7 @@ def run(args: argparse.Namespace) -> None:
 
     if crashed["error"] is not None:
         traceback.print_exception(crashed["error"])
-        raise SystemExit(f"{app_dir.name} raised while rendering: {crashed['error']!r}")
+        raise SystemExit(f"{subject} raised while rendering: {crashed['error']!r}")
 
     with capture_lock:
         count, width, height, rgb = (
@@ -423,9 +426,7 @@ def run(args: argparse.Namespace) -> None:
         )
 
     if rgb is None:
-        raise SystemExit(
-            f"{app_dir.name} never drew a frame within {args.timeout:.1f}s"
-        )
+        raise SystemExit(f"{subject} never drew a frame within {args.timeout:.1f}s")
 
     if args.style == "pixels":
         _write_screenshot(output, width, height, rgb, scale=args.scale)
