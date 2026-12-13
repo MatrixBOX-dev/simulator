@@ -4,7 +4,7 @@ WebSocket.
 
 Usage:
 
-    matrixbox app clock
+    matrixbox app ~/git/matrixbox --app departures
 
 Then, in another terminal:
 
@@ -51,7 +51,6 @@ except ImportError:
     tty = None
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-MATRIXBOX_ROOT = REPO_ROOT.parent / "matrixbox"
 STUB_DIR = Path(__file__).resolve().parent / "cpstubs"  # bundled, read-only
 
 
@@ -290,33 +289,80 @@ def _read_json(path: Path) -> dict:
         return {}
 
 
-def _resolve_app_dir(app_arg: str) -> Path:
-    # Accept either a bare name under matrixbox/apps (the common case) or an
-    # absolute or relative path to any app directory elsewhere, such as a
-    # scratch checkout that doesn't live next to this repo.
+def _resolve_app_dir(app_arg: str, search_roots: list[Path]) -> Path:
+    # A path is used as given; a bare name is looked up in each search
+    # root in turn: the linked apps checkout, then the system's own apps/
+    # (systems before the apps moved to their own repository).
     given = Path(app_arg).expanduser()
     if given.is_dir():
         return given.resolve()
 
-    by_name = MATRIXBOX_ROOT / "apps" / app_arg
-    if by_name.is_dir():
-        return by_name
+    for search_root in search_roots:
+        by_name = search_root / app_arg
+        if by_name.is_dir():
+            return by_name
 
+    tried = ", ".join(str(search_root) for search_root in search_roots)
     raise SystemExit(
-        f"no such app directory: {app_arg!r} "
-        f"(tried it as a path, and as a name under {MATRIXBOX_ROOT / 'apps'})"
+        f"--app: no such app: {app_arg!r} "
+        f"(tried it as a path, and as a name under {tried})"
     )
 
 
-def _framework_root_for(app_dir: Path) -> Path:
-    # Convention every checkout so far follows: <framework_root>/apps/<name>.
-    # Walk up from the app directory rather than assuming a fixed sibling
-    # checkout, so an app from a different checkout pulls in its own lib/
-    # and package instead of matrixbox's.
-    if app_dir.parent.name == "apps":
-        return app_dir.parent.parent
+def linked_apps_for(
+    apps_root: Path | None, framework_root: Path, app_dir: Path | None = None
+) -> list[Path]:
+    """The app folders to copy into the sandbox's apps/ on boot: every app
+    in the linked apps checkout, plus the launched app when the system
+    checkout doesn't ship it, which wins over a linked one of its name."""
+    linked = linked_app_dirs(apps_root) if apps_root is not None else []
+    if app_dir is None or app_dir.parent == framework_root / "apps":
+        return linked
 
-    return MATRIXBOX_ROOT
+    return [path for path in linked if path.name != app_dir.name] + [app_dir]
+
+
+APPS_ENV = "MATRIXBOX_APPS"
+FONTS_ENV = "MATRIXBOX_FONTS"
+
+
+def linked_checkout(value: str | None, option: str, env_name: str) -> Path | None:
+    """The checkout an option names, or its environment variable when the
+    option is left out, so a fixed setup can live in a shell profile."""
+    source = option
+    if value is None:
+        value = os.environ.get(env_name) or None
+        source = env_name
+
+    if value is None:
+        return None
+
+    path = Path(value).expanduser().resolve()
+    if not path.is_dir():
+        raise SystemExit(f"{source}: no such directory: {path}")
+
+    return path
+
+
+def resolve_target(args: argparse.Namespace) -> tuple[Path, Path | None]:
+    """The system checkout to boot and the app to start in it, if any, from
+    the positional SYSTEM and --app. Resolves --apps and --fonts too."""
+    args.apps = linked_checkout(args.apps, "--apps", APPS_ENV)
+    args.fonts = linked_checkout(args.fonts, "--fonts", FONTS_ENV)
+
+    system = Path(args.system).expanduser().resolve()
+    if not _is_os_root(system):
+        hint = f" (to start this app: SYSTEM --app {system})" if system.is_dir() else ""
+        raise SystemExit(
+            f"not a matrixbox system checkout, it has no main.py: {system}{hint}"
+        )
+
+    if args.app is None:
+        return system, None
+
+    search_roots = [root for root in (args.apps, system / "apps") if root is not None]
+
+    return system, _resolve_app_dir(args.app, search_roots)
 
 
 def _is_os_root(path: Path) -> bool:
@@ -338,7 +384,21 @@ def _is_version_file(path: Path) -> bool:
     return len(name) > 1 and name[0] == "v" and name[1].isdigit()
 
 
-def _sync_tree(src: Path, dst: Path) -> None:
+def _is_installed_content(src: Path, relative: Path) -> bool:
+    # Apps and shared fonts on the device come from the store or a linked
+    # checkout, not the system checkout. Only what src ships itself in
+    # apps/ and fonts/ is src's to sweep; the rest survives like settings.
+    parts = relative.parts
+    if parts[0] == "fonts":
+        return not (src / "fonts").is_dir()
+
+    if parts[0] == "apps" and len(parts) > 2:
+        return not (src / "apps" / parts[1] / "__init__.py").is_file()
+
+    return False
+
+
+def _sync_tree(src: Path, dst: Path, *, keep_installed: bool = False) -> None:
     # dirs_exist_ok merges instead of wiping: files present in src are
     # refreshed (so source edits still show up), but anything that only
     # exists in dst, like a settings.txt an app wrote at runtime, is left
@@ -387,7 +447,11 @@ def _sync_tree(src: Path, dst: Path) -> None:
         if any(parent in already_synced for parent in path.parents):
             continue
 
-        if not (src / path.relative_to(dst)).exists():
+        relative = path.relative_to(dst)
+        if keep_installed and _is_installed_content(src, relative):
+            continue
+
+        if not (src / relative).exists():
             path.unlink()
 
 
@@ -435,10 +499,43 @@ def _unflatten_apps(framework_root: Path, dst: Path) -> None:
         shutil.rmtree(flattened)
 
 
-def _stage_checkout(framework_root: Path, *, reset: bool = False) -> Path:
+def linked_app_dirs(apps_root: Path) -> list[Path]:
+    """Every app in an apps checkout (matrixbox-apps): each top folder
+    with an `__init__.py`, the same test the kernel uses."""
+    return sorted(
+        path
+        for path in apps_root.iterdir()
+        if path.is_dir() and (path / "__init__.py").is_file()
+    )
+
+
+def _stage_linked_apps(app_dirs: list[Path], staged_root: Path) -> None:
+    for app_src in app_dirs:
+        _sync_tree(app_src, staged_root / "apps" / app_src.name)
+
+
+def _stage_linked_fonts(fonts_root: Path, staged_root: Path) -> None:
+    # Only the font modules: the checkout's README and licenses are not
+    # something the installer ever puts in /fonts.
+    fonts_dst = staged_root / "fonts"
+    fonts_dst.mkdir(parents=True, exist_ok=True)
+    for font in sorted(fonts_root.glob("*.py")):
+        shutil.copy2(font, fonts_dst / font.name)
+
+
+def _stage_checkout(
+    framework_root: Path,
+    *,
+    reset: bool = False,
+    linked_apps: list[Path] | None = None,
+    linked_fonts: Path | None = None,
+) -> Path:
     # The whole checkout, not just one app: booting expects apps reachable
     # relative to itself, flattened as siblings once the kernel picks one
     # to run, mirroring real firmware.
+    #
+    # Apps and fonts from linked checkouts are copied in on every boot, as
+    # if installed from the store, so they're there without downloading.
     dst = SANDBOX_ROOT / "system" / framework_root.name
     if reset and dst.exists():
         shutil.rmtree(dst)
@@ -446,7 +543,10 @@ def _stage_checkout(framework_root: Path, *, reset: bool = False) -> Path:
     if dst.exists() and _kernel_keeps_apps_folder(framework_root):
         _unflatten_apps(framework_root, dst)
 
-    _sync_tree(framework_root, dst)
+    _sync_tree(framework_root, dst, keep_installed=True)
+    _stage_linked_apps(linked_apps or [], dst)
+    if linked_fonts is not None:
+        _stage_linked_fonts(linked_fonts, dst)
 
     return dst
 
@@ -558,6 +658,11 @@ def _strip_geometry_flags(argv: list[str]) -> list[str]:
 # An environment variable, since that's all that survives os.execv.
 RESUME_APP_ENV = "MATRIXBOX_SIMULATOR_RESUME_APP"
 
+# Taken before the kernel chdirs into the sandbox (and before chdir itself
+# is sandboxed), so relative paths in a replayed argv still resolve.
+_LAUNCH_DIRECTORY = os.getcwd()
+_REAL_CHDIR = os.chdir
+
 
 def running_app_name() -> str | None:
     # The kernel's own record of what it launched, kept current across
@@ -599,6 +704,7 @@ def restart_process(reason: str = "to apply the new panel geometry") -> NoReturn
         os.environ.pop(RESUME_APP_ENV, None)
 
     print(f"matrixbox-simulator: restarting {reason}...")
+    _REAL_CHDIR(_LAUNCH_DIRECTORY)
     os.execv(
         sys.executable,
         [
@@ -770,7 +876,12 @@ def _run_kernel(
     # iteration. app_dir None: boot the checkout as a whole system, no
     # forced autostart, so its own home menu and app switching are
     # reachable, like booting real firmware with no app configured yet.
-    staged_root = _stage_checkout(framework_root, reset=args.reset)
+    staged_root = _stage_checkout(
+        framework_root,
+        reset=args.reset,
+        linked_apps=linked_apps_for(args.apps, framework_root, app_dir),
+        linked_fonts=args.fonts,
+    )
     _install_path_sandbox(staged_root)
     _install_chdir_path_tracking()
     _install_lenient_bytes_import_hook(staged_root)
@@ -836,6 +947,12 @@ def _run_kernel(
 
     http_port = int(os.environ.get("MATRIXBOX_SIMULATOR_HTTP_PORT", "8080"))
     print(f"matrixbox-simulator: web UI at http://127.0.0.1:{http_port}/")
+    if args.apps is not None:
+        print(f"matrixbox-simulator: apps copied in from {args.apps}")
+
+    if args.fonts is not None:
+        print(f"matrixbox-simulator: fonts copied in from {args.fonts}")
+
     if args.no_wifi:
         print("matrixbox-simulator: booting with wifi disconnected (--no-wifi)")
 
@@ -860,7 +977,9 @@ def _install_local_repositories(
     framework_root: Path, staged_root: Path, args: argparse.Namespace
 ) -> None:
     # Answers the Apps page's GitHub requests from local checkouts, so a
-    # change shows up in the store without pushing it first.
+    # change shows up in the store without pushing it first. Linked apps
+    # and fonts are deliberately not mapped: the page's list always comes
+    # from GitHub, so serving their files locally would mix the two.
     main_repository = None
     if args.repo != "github":
         main_root = (
@@ -1002,15 +1121,7 @@ def build_parser(
     if parser is None:
         parser = argparse.ArgumentParser(description=__doc__)
 
-    parser.add_argument(
-        "app",
-        help=(
-            "app to run: a directory name under matrixbox/apps (e.g. clock), "
-            "an absolute/relative path to any app directory, or a path to a "
-            "whole checkout's root to boot its own system menu instead of "
-            "one specific app"
-        ),
-    )
+    add_target_arguments(parser, verb="start")
     parser.add_argument(
         "--size",
         choices=sorted(SIZE_PRESETS),
@@ -1098,6 +1209,43 @@ def build_parser(
     return parser
 
 
+def add_target_arguments(parser: argparse.ArgumentParser, *, verb: str) -> None:
+    """What to boot, the same for every command that boots the system."""
+    parser.add_argument(
+        "system",
+        metavar="SYSTEM",
+        help="the matrixbox system checkout to boot (the folder with main.py)",
+    )
+    parser.add_argument(
+        "--app",
+        default=None,
+        metavar="NAME|PATH",
+        help=(
+            f"app to {verb}: a path to its folder, or a name looked up in --apps "
+            "and then the system's own apps/. Left out: the home menu"
+        ),
+    )
+    parser.add_argument(
+        "--apps",
+        default=None,
+        metavar="PATH",
+        help=(
+            "a matrixbox-apps checkout: every app in it is copied into the "
+            "sandbox's /apps on each boot, as if installed. Defaults to "
+            f"${APPS_ENV}"
+        ),
+    )
+    parser.add_argument(
+        "--fonts",
+        default=None,
+        metavar="PATH",
+        help=(
+            "a matrixbox-fonts checkout: its fonts are copied into the "
+            f"sandbox's /fonts on each boot. Defaults to ${FONTS_ENV}"
+        ),
+    )
+
+
 def run(args: argparse.Namespace) -> None:
     _install_hard_sigint_handler()
 
@@ -1127,17 +1275,7 @@ def run(args: argparse.Namespace) -> None:
     os.environ["MATRIXBOX_SIMULATOR_REFRESH_FPS"] = str(args.refresh_fps)
     os.environ["MATRIXBOX_SIMULATOR_GAMMA"] = str(args.gamma)
     os.environ["MATRIXBOX_SIMULATOR_NO_WIFI"] = "1" if args.no_wifi else "0"
-
-    given = Path(args.app).expanduser()
-    if given.is_dir() and _is_os_root(given.resolve()):
-        _patch_stdlib()
-        _run_kernel(given.resolve(), args)
-        return
-
-    app_dir = _resolve_app_dir(args.app)
-    framework_root = _framework_root_for(app_dir)
-    if not framework_root.exists():
-        raise SystemExit(f"expected a matrixbox-style checkout at {framework_root}")
+    framework_root, app_dir = resolve_target(args)
 
     _patch_stdlib()
     _run_kernel(framework_root, args, app_dir=app_dir)
