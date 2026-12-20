@@ -102,14 +102,28 @@ class Bitmap:
         # into a small Palette" (<256) or "raw RGB565 value" (<65536) here.
         self._data = array.array("I", [0]) * (width * height)
 
-    def __getitem__(self, key: tuple[int, int]) -> int:
-        x, y = key
-        return self._data[y * self.width + x]
+    def _index(self, key: int | tuple[int, int]) -> int:
+        # Matches CircuitPython: a plain int indexes pixels row-major, which
+        # saves apps a tuple per pixel on device.
+        # https://docs.circuitpython.org/en/latest/shared-bindings/displayio/#displayio.Bitmap.__getitem__
+        if isinstance(key, tuple):
+            x, y = key
+            if not (0 <= x < self.width and 0 <= y < self.height):
+                raise IndexError("pixel coordinates out of bounds")
+
+            return y * self.width + x
+
+        if not 0 <= key < len(self._data):
+            raise IndexError("pixel index out of bounds")
+
+        return key
+
+    def __getitem__(self, key: int | tuple[int, int]) -> int:
+        return self._data[self._index(key)]
 
     @bumps
-    def __setitem__(self, key: tuple[int, int], value: int) -> None:
-        x, y = key
-        self._data[y * self.width + x] = value
+    def __setitem__(self, key: int | tuple[int, int], value: int) -> None:
+        self._data[self._index(key)] = value
 
     @bumps
     def fill(self, value: int = 0) -> None:
